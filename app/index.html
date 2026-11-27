@@ -1087,8 +1087,9 @@ label.ghost-pill:focus-within{outline:3px solid var(--lilac);outline-offset:2px}
       var stream = await withTimeout(navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }), 15000);
       if (state.screen !== 'scanner' || state.mode !== 'scan' || state.found) { stream.getTracks().forEach(function (t) { t.stop(); }); cam.busy = false; return; }
       cam.stream = stream;
-      var v = $('camVideo'); v.srcObject = stream;
-      await v.play();
+      var v = $('camVideo'); v.muted = true; v.srcObject = stream;
+      v.hidden = false; // iPhone Safari may not start a video that is still hidden
+      await withTimeout(v.play(), 8000);
       cam.live = true; cam.busy = false; cam.label = 'POINT AT THE BARCODE'; render();
       var tick = async function () {
         if (!cam.live) return;
