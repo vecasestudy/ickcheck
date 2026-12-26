@@ -1,0 +1,25 @@
+name: Update brand products
+on:
+  schedule: [{ cron: '17 11 * * 1' }]
+  workflow_dispatch:
+  push: { branches: [main], paths: ['brands/**', '.github/workflows/brands.yml'] }
+permissions: { contents: write, pages: write }
+concurrency: brands
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node brands/test.mjs
+      - run: node brands/update.mjs
+      - name: Save and publish
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          git diff --quiet app/data/brands.json && exit 0
+          git config user.name github-actions; git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add app/data/brands.json; git commit -m "Update brand product lists"
+          git pull --rebase; git push
+          gh api -X POST repos/${{ github.repository }}/pages/builds

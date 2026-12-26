@@ -388,7 +388,7 @@ label.ghost-pill:focus-within{outline:3px solid var(--lilac);outline-offset:2px}
       <button type="submit" class="ghost-pill">Look up</button>
     </form>
     <div class="err" id="scanErr" role="alert" hidden></div>
-    <p class="src">Product data from <a href="https://world.openbeautyfacts.org" target="_blank" rel="noopener">Open Beauty Facts</a>, an open database (ODbL), plus INCI API and labels shared by users. Flags from the <a href="https://edlists.org" target="_blank" rel="noopener">EU endocrine disruptor lists</a>. <a href="privacy.html">Camera &amp; privacy</a>.</p>
+    <p class="src">Product data from <a href="https://world.openbeautyfacts.org" target="_blank" rel="noopener">Open Beauty Facts</a>, an open database (ODbL), plus brands’ own websites, INCI API and labels shared by users. Flags from the <a href="https://edlists.org" target="_blank" rel="noopener">EU endocrine disruptor lists</a>. <a href="privacy.html">Camera &amp; privacy</a>.</p>
   </div>
 
   <div class="cam short" id="camShort" hidden>
@@ -785,13 +785,18 @@ label.ghost-pill:focus-within{outline:3px solid var(--lilac);outline-offset:2px}
       var chips = $('foundChips'); chips.textContent = '';
       others.forEach(function (t) { chips.appendChild(el('div', 'chip', t)); });
       $('againBtn').textContent = scan ? 'Scan again' : search ? 'Search again' : 'Edit ingredients';
-      $('editBtn').hidden = !(found.origin && /^(obf|inci|community)$/.test(found.origin.kind));
+      $('editBtn').hidden = !(found.origin && /^(obf|inci|community|brand)$/.test(found.origin.kind));
       var src = $('foundSrc'); src.textContent = '';
       if (found.origin && found.origin.kind === 'obf') {
         src.appendChild(document.createTextNode('Ingredients from '));
         var a1 = el('a', null, 'Open Beauty Facts'); a1.href = found.origin.url; a1.target = '_blank'; a1.rel = 'noopener';
         src.appendChild(a1);
         src.appendChild(document.createTextNode(' (community data). Check them against your label. '));
+      }
+      if (found.origin && found.origin.kind === 'brand') {
+        src.appendChild(document.createTextNode('Ingredients from '));
+        var a4 = el('a', null, found.origin.brand + '’s website'); a4.href = found.origin.url; a4.target = '_blank'; a4.rel = 'noopener';
+        src.appendChild(a4); src.appendChild(document.createTextNode(', checked ' + found.origin.checked + '. Formulas change, so check them against your label. '));
       }
       if (found.origin && found.origin.kind === 'inci') src.appendChild(document.createTextNode('Ingredients from INCI API (third-party data). Check them against your label. '));
       if (found.origin && found.origin.kind === 'community') src.appendChild(document.createTextNode('Ingredients from a label another Ick Check user shared. Check them against your label. '));
@@ -1198,6 +1203,12 @@ label.ghost-pill:focus-within{outline:3px solid var(--lilac);outline-offset:2px}
     } catch (e) { showScanErr('That photo couldn’t be read. Try another, or type the number.'); }
     cam.label = 'POINT AT THE BARCODE'; render();
   }
+  /* Products from brands' own stores: barcode and ingredient list as the brand publishes them. See brands/. */
+  var brandList = null;
+  function brandGet(codes) {
+    if (!brandList) brandList = fetch('data/brands.json', { cache: 'no-cache' }).then(function (r) { if (!r.ok) throw new Error('brands'); return r.json(); }).catch(function () { brandList = null; return {}; });
+    return withTimeout(brandList, 6000).then(function (m) { for (var i = 0; i < codes.length; i++) if (m[codes[i]]) return m[codes[i]]; return null; }, function () { return null; });
+  }
   async function fetchProduct(code) {
     var ctrl = new AbortController(), t = setTimeout(function () { ctrl.abort(); }, 10000);
     try {
@@ -1216,6 +1227,8 @@ label.ghost-pill:focus-within{outline:3px solid var(--lilac);outline-offset:2px}
     var tries = [code];
     if (code.length === 12) tries.push('0' + code);
     if (code.length === 13 && code.charAt(0) === '0') tries.push(code.slice(1));
+    var own = await brandGet(tries);
+    if (own) { cam.label = 'POINT AT THE BARCODE'; state.found = analyze(own.ingredients, own.name, 'FOUND IT', { kind: 'brand', code: code, url: own.url, brand: own.brand, checked: own.checked }); render(); return; }
     var product = null;
     try {
       for (var i = 0; i < tries.length && !product; i++) product = await fetchProduct(tries[i]);

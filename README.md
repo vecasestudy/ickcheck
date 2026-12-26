@@ -13,6 +13,7 @@ Ick Check is a mobile web app for checking the ingredients in beauty and persona
 
 ## Data sources
 
+- Brand products: `app/data/brands.json` holds barcodes and ingredient lists from brands’ own stores, refreshed weekly. Add a brand in `brands/stores.json`.
 - Product data: Open Beauty Facts, available under the [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/1-0/). Product data is fetched live and credited in the app.
 - Flag list: EU endocrine disruptor lists, edlists.org (checked October 2026; site update 2026/04).
 
