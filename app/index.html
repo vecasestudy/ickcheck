@@ -204,6 +204,9 @@ textarea.input{height:110px;padding:14px 16px;resize:none;font-weight:600;font-s
 /* Real scanner, lookups and label reading */
 .cam video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .cam.tall{margin-bottom:14px}
+.cam-tools{position:absolute;top:14px;left:0;right:0;display:flex;justify-content:center;gap:8px;z-index:1}
+.cam-tool{min-width:64px;min-height:44px;padding:0 14px;border:2px solid var(--cream);border-radius:999px;background:rgba(20,17,15,.72);color:var(--cream);font-weight:700;font-size:15px}
+.cam-tool[aria-pressed="true"]{border-color:var(--ink);background:var(--lime);color:var(--ink)}
 .cam-label{padding:0 16px}
 .scan-alt{padding:0 var(--gutter) calc(24px + var(--safe-bottom));display:flex;flex-direction:column;gap:12px}
 .alt-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -368,6 +371,7 @@ label.ghost-pill:focus-within{outline:3px solid var(--lilac);outline-offset:2px}
     <video id="camVideo" playsinline muted autoplay hidden></video>
     <svg class="code" id="camArt" width="346" height="270" viewBox="0 0 346 270" aria-hidden="true"><g fill="#6B6055"><rect x="108" y="86" width="5" height="78"/><rect x="118" y="86" width="3" height="78"/><rect x="126" y="86" width="7" height="78"/><rect x="138" y="86" width="3" height="78"/><rect x="146" y="86" width="5" height="78"/><rect x="157" y="86" width="9" height="78"/><rect x="171" y="86" width="3" height="78"/><rect x="179" y="86" width="6" height="78"/><rect x="190" y="86" width="3" height="78"/><rect x="198" y="86" width="8" height="78"/><rect x="211" y="86" width="4" height="78"/><rect x="220" y="86" width="5" height="78"/><rect x="230" y="86" width="3" height="78"/></g><rect x="60" y="130" width="226" height="4" rx="2" fill="#D7FF3A"/></svg>
     <div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>
+    <div class="cam-tools"><button type="button" class="cam-tool" id="zoomBtn" aria-pressed="false" aria-label="Zoom in 2 times" hidden>2x</button><button type="button" class="cam-tool" id="lightBtn" aria-pressed="false" hidden>Light</button></div>
     <button type="button" class="tap" id="tapScan">Start camera</button>
     <button type="button" class="tap stop" id="stopCam" hidden>Stop camera</button>
     <div class="cam-label" id="camLabel" role="status">POINT AT THE BARCODE</div>
@@ -739,6 +743,8 @@ label.ghost-pill:focus-within{outline:3px solid var(--lilac);outline-offset:2px}
     $('camVideo').hidden = !cam.live;
     $('camArt').style.display = cam.live ? 'none' : '';
     $('tapScan').hidden = cam.live || cam.busy;
+    $('zoomBtn').hidden = !(cam.live && cam.zoomTo); $('zoomBtn').setAttribute('aria-pressed', String(cam.zoomed));
+    $('lightBtn').hidden = !(cam.live && cam.hasLight); $('lightBtn').setAttribute('aria-pressed', String(cam.light));
     $('stopCam').hidden = !cam.live;
     $('camLabel').textContent = cam.label;
     $('camShort').hidden = !(scan && found);
@@ -1040,7 +1046,7 @@ label.ghost-pill:focus-within{outline:3px solid var(--lilac);outline-offset:2px}
 
 
   /* ---------- real scanner: camera, barcode photo, typed number ---------- */
-  var cam = { stream: null, live: false, busy: false, timer: null, label: 'POINT AT THE BARCODE' };
+  var cam = { stream: null, live: false, busy: false, timer: null, label: 'POINT AT THE BARCODE', zoomTo: 0, zoomBase: 1, zoomed: false, hasLight: false, light: false };
   var IN_APP = (function (ua) {
     var apps = [['LinkedInApp', 'LinkedIn'], ['Instagram', 'Instagram'], ['FBAN', 'Facebook'], ['FBAV', 'Facebook'], ['TikTok', 'TikTok'], ['musical_ly', 'TikTok'], ['Snapchat', 'Snapchat'], ['Pinterest', 'Pinterest'], ['Twitter', 'X'], ['Line/', 'LINE']];
     for (var i = 0; i < apps.length; i++) if (ua.indexOf(apps[i][0]) >= 0) return apps[i][1] + '’s browser';
@@ -1071,12 +1077,69 @@ label.ghost-pill:focus-within{outline:3px solid var(--lilac);outline-offset:2px}
     detectorPromise.catch(function () { detectorPromise = null; });
     return detectorPromise;
   }
+  /* True for a real product number: right length, and the last digit checks out. */
+  function validGtin(c) {
+    if (!/^(\d{8}|\d{12,14})$/.test(c)) return false;
+    for (var sum = 0, i = c.length - 2, w = 3; i >= 0; i--, w = 4 - w) sum += w * Number(c.charAt(i));
+    return (10 - sum % 10) % 10 === Number(c.charAt(c.length - 1));
+  }
+  /* First product barcode in the results. Skips batch and shipping codes printed on the same pack. */
+  function pickCode(list) {
+    for (var i = 0; i < (list || []).length; i++) {
+      var c = String(list[i].rawValue || '');
+      if (list[i].format === 'upc_e' ? /^\d{8}$/.test(c) : validGtin(c)) return c;
+    }
+    return '';
+  }
+  /* Crops the middle of a frame, enlarges it, and boosts the contrast. invert flips light bars on dark packaging. */
+  var work = document.createElement('canvas');
+  function closeUp(src, w, h, part, size, invert, sharpen) {
+    var side = Math.round(Math.min(w, h) * part), sw = Math.min(w, Math.round(side * 1.35)), sh = Math.min(h, side);
+    var k = Math.min(2, size / sw), cw = Math.round(sw * k), ch = Math.round(sh * k);
+    work.width = cw; work.height = ch;
+    var x = work.getContext('2d', { willReadFrequently: true });
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(src, Math.round((w - sw) / 2), Math.round((h - sh) / 2), sw, sh, 0, 0, cw, ch); // whole pixels keep thin bars sharp
+    var im = x.getImageData(0, 0, cw, ch), d = im.data, n = cw * ch, g = new Uint8Array(n), hist = new Uint32Array(256), i, v;
+    for (i = 0; i < n; i++) { v = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8; g[i] = v; hist[v]++; }
+    var lo = 0, hi = 255, a = 0, cut = n * 0.01;
+    while (lo < 254 && (a += hist[lo]) < cut) lo++;
+    for (a = 0; hi > lo + 1 && (a += hist[hi]) < cut;) hi--;
+    var gain = 255 / (hi - lo), r = Math.max(1, Math.round(2 * k));
+    for (i = 0; i < n; i++) {
+      v = g[i];
+      if (sharpen && i >= r * cw && i < n - r * cw) v += 1.5 * (v - (g[i - r] + g[i + r] + g[i - r * cw] + g[i + r * cw]) / 4);
+      v = (v - lo) * gain; if (invert) v = 255 - v;
+      d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v;
+    }
+    return im;
+  }
+  /* The ways each frame is tried, in turn. The plain frame is always tried first. */
+  var LOOKS = [
+    function (s, w, h, m) { return closeUp(s, w, h, 0.6, 1750 * m, false, false); },
+    function (s, w, h, m) { return closeUp(s, w, h, 0.9, 1300 * m, true, false); },
+    function (s, w, h, m) { return closeUp(s, w, h, 0.6, 1300 * m, false, true); },
+    function (s, w, h, m) { return closeUp(s, w, h, 0.45, 1300 * m, true, true); }
+  ];
+  async function setCam(opts) {
+    var t = cam.stream && cam.stream.getVideoTracks()[0]; if (!t) return false;
+    try { await t.applyConstraints({ advanced: [opts] }); return true; } catch (e) { return false; }
+  }
+  /* Small barcodes blur when the phone is too close, so zoom in and let people hold it further back. */
+  async function tuneCamera() {
+    var t = cam.stream && cam.stream.getVideoTracks()[0], c = {};
+    try { c = (t && t.getCapabilities && t.getCapabilities()) || {}; } catch (e) {}
+    if (c.focusMode && c.focusMode.indexOf('continuous') >= 0) await setCam({ focusMode: 'continuous' });
+    cam.hasLight = !!c.torch;
+    if (c.zoom && c.zoom.max >= 2 && c.zoom.min <= 1) { cam.zoomTo = 2; cam.zoomBase = 1; cam.zoomed = await setCam({ zoom: 2 }); }
+    render();
+  }
   function showScanErr(msg) { var e = $('scanErr'); e.textContent = msg || ''; e.hidden = !msg; }
   function stopCamera() {
     clearTimeout(cam.timer); cam.timer = null;
     if (cam.stream) cam.stream.getTracks().forEach(function (t) { t.stop(); });
     var v = $('camVideo'); if (v && v.srcObject) v.srcObject = null;
-    cam.stream = null; cam.live = false;
+    cam.stream = null; cam.live = false; cam.zoomTo = 0; cam.zoomed = false; cam.hasLight = false; cam.light = false;
   }
   async function startCamera() {
     showScanErr('');
@@ -1084,20 +1147,31 @@ label.ghost-pill:focus-within{outline:3px solid var(--lilac);outline-offset:2px}
     cam.busy = true; cam.label = 'STARTING CAMERA'; render();
     try {
       var detector = await withTimeout(getDetector(), 12000);
-      var stream = await withTimeout(navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }), 15000);
+      var stream = await withTimeout(navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false }), 15000);
       if (state.screen !== 'scanner' || state.mode !== 'scan' || state.found) { stream.getTracks().forEach(function (t) { t.stop(); }); cam.busy = false; return; }
       cam.stream = stream;
       var v = $('camVideo'); v.muted = true; v.srcObject = stream;
       v.hidden = false; // iPhone Safari may not start a video that is still hidden
       await withTimeout(v.play(), 8000);
       cam.live = true; cam.busy = false; cam.label = 'POINT AT THE BARCODE'; render();
+      tuneCamera();
+      var started = Date.now(), turn = 0, fails = 0, short8 = '', hinted = 0;
       var tick = async function () {
-        if (!cam.live) return;
+        if (!cam.live || cam.stream !== stream) return;
         try {
-          var r = await detector.detect(v);
-          if (r && r.length && r[0].rawValue) { var code = r[0].rawValue; stopCamera(); lookup(code); return; }
-        } catch (e) {}
-        cam.timer = setTimeout(tick, 200);
+          var code = pickCode(await detector.detect(v));
+          if (!code && v.videoWidth) code = pickCode(await detector.detect(LOOKS[turn++ % LOOKS.length](v, v.videoWidth, v.videoHeight, 1)));
+          fails = 0;
+          if (!cam.live || cam.stream !== stream) return;
+          if (code.length === 8 && code !== short8) { short8 = code; code = ''; } // short codes are easy to misread: wait for a second match
+          if (code) { stopCamera(); lookup(code); return; }
+        } catch (e) {
+          if (++fails >= 10) { stopCamera(); showScanErr('The barcode reader didn’t start. Reload the page, or type the number under the barcode.'); render(); return; }
+        }
+        var waited = Date.now() - started;
+        if (hinted < 1 && waited > 5000) { hinted = 1; cam.label = 'HOLD IT 6 TO 8 INCHES AWAY'; render(); }
+        if (hinted < 2 && waited > 12000) { hinted = 2; showScanErr('Still looking. Turn the bottle so the barcode is flat to the camera, or take a photo of the barcode, or type the number under it.'); render(); }
+        cam.timer = setTimeout(tick, 120);
       };
       tick();
     } catch (e) {
@@ -1106,16 +1180,20 @@ label.ghost-pill:focus-within{outline:3px solid var(--lilac);outline-offset:2px}
       render();
     }
   }
-  async function imageFrom(file) {
-    try { return await createImageBitmap(file, { resizeWidth: 1600, resizeQuality: 'high' }); } catch (e) {}
-    return await createImageBitmap(file);
-  }
   async function decodePhoto(file) {
     showScanErr(''); cam.label = 'READING THE BARCODE'; render();
     try {
       var detector = await getDetector();
-      var r = await detector.detect(await imageFrom(file));
-      if (r && r.length && r[0].rawValue) return lookup(r[0].rawValue);
+      var img = await createImageBitmap(file), W = img.width, H = img.height, code = '';
+      var sizes = [1600, 4032]; // whole photo, then again with more detail for small barcodes
+      for (var i = 0; i < sizes.length && !code; i++) {
+        var k = Math.min(1, sizes[i] / Math.max(W, H)); if (i && Math.max(W, H) <= sizes[0]) break;
+        var c = document.createElement('canvas'); c.width = Math.round(W * k); c.height = Math.round(H * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        code = pickCode(await detector.detect(c));
+      }
+      for (var j = 0; j < LOOKS.length && !code; j++) code = pickCode(await detector.detect(LOOKS[j](img, W, H, 2)));
+      if (code) return lookup(code);
       showScanErr('No barcode found in that photo. Try again closer, with the barcode flat and well lit.');
     } catch (e) { showScanErr('That photo couldn’t be read. Try another, or type the number.'); }
     cam.label = 'POINT AT THE BARCODE'; render();
@@ -1171,6 +1249,8 @@ label.ghost-pill:focus-within{outline:3px solid var(--lilac);outline-offset:2px}
   }
   $('tapScan').addEventListener('click', startCamera);
   $('stopCam').addEventListener('click', function () { stopCamera(); cam.label = 'CAMERA OFF'; render(); });
+  $('zoomBtn').addEventListener('click', async function () { var on = !cam.zoomed; if (await setCam({ zoom: on ? cam.zoomTo : cam.zoomBase })) { cam.zoomed = on; render(); } });
+  $('lightBtn').addEventListener('click', async function () { var on = !cam.light; if (await setCam({ torch: on })) { cam.light = on; render(); } });
   $('barcodePhoto').addEventListener('change', function () { var f = this.files && this.files[0]; this.value = ''; if (f) decodePhoto(f); });
   $('codeForm').addEventListener('submit', function (e) { e.preventDefault(); lookup($('codeInput').value); });
   $('editBtn').addEventListener('click', function () {
